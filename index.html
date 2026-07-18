@@ -51,11 +51,15 @@
     </header>
 
     <!-- OYUN ALANI -->
-    <main class="flex-grow flex items-center justify-center my-4">
+    <main class="flex-grow flex items-center justify-center my-4 relative">
+        <!-- Yükleniyor Ekranı -->
+        <div id="loading-screen" class="absolute inset-0 flex items-center justify-center bg-slate-900/80 z-10 rounded-xl hidden">
+            <div class="text-amber-400 font-bold text-lg animate-pulse">Kelimeler Yükleniyor...</div>
+        </div>
         <div id="game-grid" class="grid gap-2 p-2 max-w-full"></div>
     </main>
 
-    <!-- KISA BİLDİRİMLER (Yeterli harf yok vb.) -->
+    <!-- KISA BİLDİRİMLER -->
     <div id="toast" class="fixed top-10 left-1/2 transform -translate-x-1/2 bg-slate-800 border border-amber-500 text-amber-400 font-bold px-4 py-2 rounded-xl shadow-2xl opacity-0 transition-opacity duration-300 pointer-events-none z-40 text-sm"></div>
 
     <!-- SANAL KLAVYE -->
@@ -76,9 +80,10 @@
 
     <!-- JAVASCRIPT OYUN MANTIĞI -->
     <script>
-        const wordPool = {
-            5: ["KALEM", "KAPAN", "SABUN", "MASAL", "LİMON", "DOLAP", "TAVAN", "SEPET", "KİTAP", "GÜNEŞ"],
-            6: ["ZEYTİN", "KARTAL", "YAPRAK", "SELÇUK", "VOLKAN", "BÜLBÜL", "MERCEK", "GÖZLÜK", "SULTAN", "SANDAL"]
+        // Kelime havuzunu başlangıçta boş tanımlıyoruz
+        let wordPool = {
+            5: [],
+            6: []
         };
 
         let wordLength = 5;
@@ -96,7 +101,7 @@
         
         let isGameOver = false;
         let isModalOpen = false;
-        let pendingReset = false; // Oyun tamamen sıfırlanacak mı?
+        let pendingReset = false;
 
         const scoreTable = { 1: 500, 2: 350, 3: 250, 4: 150, 5: 100, 6: 50 };
 
@@ -107,9 +112,41 @@
         ];
 
         document.getElementById("high-score").innerText = highScore;
-        initGame();
 
+        // --- FETCH İLE KELİMELERİ YÜKLEME ---
+        async function loadWords(length) {
+            document.getElementById("loading-screen").classList.remove("hidden");
+            try {
+                const response = await fetch(`kelimeler${length}.txt`);
+                if (!response.ok) throw new Error('Dosya bulunamadı!');
+                
+                const text = await response.text();
+                wordPool[length] = text.split('\n')
+                                       .map(w => w.trim().toUpperCase())
+                                       .filter(w => w.length === length);
+                
+                console.log(`${length} harfli ${wordPool[length].length} kelime yüklendi.`);
+            } catch (error) {
+                console.error("Hata:", error);
+                showToast(`kelimeler${length}.txt yüklenemedi. Örnek kelimeler açılıyor.`);
+                wordPool[length] = length === 5 ? ["KALEM", "SABUN", "MASAL"] : ["ZEYTİN", "KARTAL", "BÜLBÜL"];
+            } finally {
+                document.getElementById("loading-screen").classList.add("hidden");
+            }
+        }
+
+        // --- UYGULAMA BAŞLANGICI ---
+        async function startApp() {
+            await loadWords(5);
+            initGame();
+        }
+
+        window.onload = startApp;
+
+        // --- OYUN FONKSİYONLARI ---
         function initGame() {
+            if (wordPool[wordLength].length === 0) return; // Henüz yüklenmediyse bekle
+
             isGameOver = false;
             isModalOpen = false;
             currentAttempt = 0;
@@ -117,13 +154,12 @@
             
             const pool = wordPool[wordLength];
             currentWord = pool[Math.floor(Math.random() * pool.length)];
-            console.log("Cevap:", currentWord); // Test için
+            console.log("Cevap:", currentWord); // Test için konsolda görünür
 
             createGrid();
             createKeyboard();
             updateUI();
             
-            // Süre yönetimi
             clearInterval(timerInterval);
             if(timerEnabled) {
                 timeLeft = 60;
@@ -132,6 +168,20 @@
             } else {
                 document.getElementById("timer").innerText = "∞";
             }
+        }
+
+        async function changeMode(length) {
+            wordLength = length;
+            document.getElementById("btn-mode-5").className = length === 5 ? "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-amber-500 text-slate-900 shadow" : "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600";
+            document.getElementById("btn-mode-6").className = length === 6 ? "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-amber-500 text-slate-900 shadow" : "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600";
+            
+            score = 0;
+            combo = 0;
+
+            if (wordPool[length].length === 0) {
+                await loadWords(length);
+            }
+            initGame();
         }
 
         function toggleTimer() {
@@ -198,7 +248,6 @@
 
         function handleInput(key) {
             if (isGameOver || isModalOpen) {
-                // Eğer modal açıksa ve ENTER'a basılırsa yeni oyuna geç
                 if (isModalOpen && key === "ENTER") closeModalAndRestart();
                 return;
             }
@@ -238,6 +287,17 @@
                 guess += document.getElementById(`tile-${currentAttempt}-${i}`).innerText;
             }
 
+            // SÖZLÜK KONTROLÜ (Aynı Havuzdan)
+            if (!wordPool[wordLength].includes(guess)) {
+                showToast("Geçerli bir kelime değil!");
+                for (let i = 0; i < wordLength; i++) {
+                    const tile = document.getElementById(`tile-${currentAttempt}-${i}`);
+                    tile.classList.add("border-rose-500", "text-rose-500");
+                    setTimeout(() => tile.classList.remove("border-rose-500", "text-rose-500"), 500);
+                }
+                return; 
+            }
+
             let checkWord = currentWord;
             let letterStatuses = new Array(wordLength).fill("gri");
 
@@ -273,7 +333,6 @@
                         if (keyBtn && !keyBtn.classList.contains("bg-emerald-600") && !keyBtn.classList.contains("bg-amber-500")) { keyBtn.classList.remove("bg-slate-600"); keyBtn.classList.add("bg-slate-800", "text-slate-500"); }
                     }
                     
-                    // Hafif bir zıplama efekti
                     tile.classList.add("-translate-y-2");
                     setTimeout(() => tile.classList.remove("-translate-y-2"), 150);
 
@@ -366,21 +425,19 @@
             updateUI();
 
             let unrevealedIndices = [];
-            for (let i = 0; i < wordLength; i++) unrevealedIndices.push(i);
+            for (let i = 0; i < wordLength; i++) {
+                // Sadece yeşil olmayan bir harfin ipucunu ver
+                if (!document.getElementById(`key-${currentWord[i]}`)?.classList.contains("bg-emerald-600")) {
+                    unrevealedIndices.push(i);
+                }
+            }
             
             if (unrevealedIndices.length > 0) {
                 let randomIndex = unrevealedIndices[Math.floor(Math.random() * unrevealedIndices.length)];
                 showToast(`💡 İpucu: ${randomIndex + 1}. harf "${currentWord[randomIndex]}"`);
+            } else {
+                showToast("Tüm harfleri zaten biliyorsunuz!");
             }
-        }
-
-        function changeMode(length) {
-            wordLength = length;
-            document.getElementById("btn-mode-5").className = length === 5 ? "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-amber-500 text-slate-900 shadow" : "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600";
-            document.getElementById("btn-mode-6").className = length === 6 ? "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-amber-500 text-slate-900 shadow" : "px-2 py-1 text-xs md:text-sm font-semibold rounded-lg bg-slate-700 text-slate-300 hover:bg-slate-600";
-            score = 0;
-            combo = 0;
-            initGame();
         }
 
         function updateUI() {
